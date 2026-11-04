@@ -1,0 +1,208 @@
+import {
+  Injectable,
+  ConflictException,
+  InternalServerErrorException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { DatabaseService } from '../database/database.service';
+import { RegisterStudentDto } from './dto/register-student.dto';
+import { StudentLoginDto } from './dto/student-login.dto';
+import * as bcrypt from 'bcryptjs';
+
+@Injectable()
+export class StudentsService {
+  constructor(
+    private readonly db: DatabaseService,
+    private readonly jwtService: JwtService,
+  ) {}
+
+  /**
+   * Registers a new student and saves their details in PostgreSQL
+   */
+  async register(dto: RegisterStudentDto) {
+    const {
+      fullName,
+      email,
+      phone,
+      password,
+      preferredCountry = 'UK',
+      preferredCourse = null,
+      preferredCollege = null,
+    } = dto;
+
+    const normalizedEmail = email.toLowerCase().trim();
+
+    // 1. Check if email already exists
+    const existing = await this.db.query(
+      'SELECT id FROM students WHERE LOWER(email) = $1 LIMIT 1',
+      [normalizedEmail],
+    );
+
+    if (existing.rows.length > 0) {
+      throw new ConflictException('A student account with this email already exists');
+    }
+
+    // 2. Hash password
+    const saltRounds = 10;
+    const hashedPassword = await bcrypt.hash(password, saltRounds);
+
+    // 3. Insert student record
+    const insertQuery = `
+      INSERT INTO students (
+        name,
+        email,
+        phone,
+        password,
+        country,
+        course,
+        preferred_college,
+        status,
+        created_at,
+        updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+      RETURNING id, name, email, phone, country, course, preferred_college, status, created_at;
+    `;
+
+    try {
+      const result = await this.db.query(insertQuery, [
+        fullName.trim(),
+        normalizedEmail,
+        phone.trim(),
+        hashedPassword,
+        preferredCountry,
+        preferredCourse,
+        preferredCollege,
+        'Active',
+      ]);
+
+      const student = result.rows[0];
+
+      return {
+        status: 'success',
+        message: 'Student registered successfully',
+        student: {
+          id: student.id,
+          name: student.name,
+          email: student.email,
+          phone: student.phone,
+          country: student.country,
+          course: student.course,
+          preferredCollege: student.preferred_college,
+          status: student.status,
+          createdAt: student.created_at,
+        },
+      };
+    } catch (error) {
+      if (error.code === '23505') {
+        throw new ConflictException('A student with this email already exists');
+      }
+      throw new InternalServerErrorException(error.message || 'Failed to register student');
+    }
+  }
+
+  /**
+   * Fetches all registered students (for Admin dashboard)
+   */
+  async findAll() {
+    const query = `
+      SELECT 
+        id, 
+        name, 
+        email, 
+        phone, 
+        country, 
+        COALESCE(course, 'General Enrolment') as course, 
+        preferred_college, 
+        status, 
+        TO_CHAR(created_at, 'YYYY-MM-DD') as date
+      FROM students 
+      ORDER BY created_at DESC;
+    `;
+    const res = await this.db.query(query);
+    return {
+      status: 'success',
+      count: res.rows.length,
+      data: res.rows,
+    };
+  }
+
+  /**
+   * Get single student by ID
+   */
+  async findOne(id: number) {
+    const res = await this.db.query(
+      `SELECT id, name, email, phone, country, course, preferred_college, status, created_at 
+       FROM students WHERE id = $1 LIMIT 1`,
+      [id],
+    );
+    if (res.rows.length === 0) {
+      throw new NotFoundException('Student not found');
+    }
+    return {
+      status: 'success',
+      data: res.rows[0],
+    };
+  }
+
+  /**
+   * Student Login authentication by Email or Mobile Number
+   */
+  async login(dto: StudentLoginDto) {
+    const { identifier, password } = dto;
+    const cleanIdentifier = identifier.trim();
+    const normalizedEmail = cleanIdentifier.toLowerCase();
+    // Strip common formatting from phone numbers for robust matching
+    const cleanPhone = cleanIdentifier.replace(/[\s\-()]/g, '');
+
+    const res = await this.db.query(
+      `SELECT id, name, email, phone, password, country, course, preferred_college, status, created_at 
+       FROM students 
+       WHERE LOWER(email) = $1 
+          OR phone = $2 
+          OR REPLACE(REPLACE(REPLACE(phone, ' ', ''), '-', ''), '+', '') LIKE '%' || $3
+       LIMIT 1`,
+      [normalizedEmail, cleanIdentifier, cleanPhone.slice(-10)],
+    );
+
+    if (res.rows.length === 0) {
+      throw new UnauthorizedException('Invalid email/mobile number or password');
+    }
+
+    const student = res.rows[0];
+    const isMatch = await bcrypt.compare(password, student.password);
+
+    if (!isMatch) {
+      throw new UnauthorizedException('Invalid email/mobile number or password');
+    }
+
+    const payload = {
+      sub: student.id,
+      email: student.email,
+      name: student.name,
+      role: 'student',
+    };
+
+    const accessToken = await this.jwtService.signAsync(payload);
+
+    return {
+      status: 'success',
+      message: 'Student logged in successfully',
+      access_token: accessToken,
+      token_type: 'Bearer',
+      expires_in: '7d',
+      student: {
+        id: student.id,
+        name: student.name,
+        email: student.email,
+        phone: student.phone,
+        country: student.country,
+        course: student.course,
+        preferredCollege: student.preferred_college,
+        status: student.status,
+        createdAt: student.created_at,
+      },
+    };
+  }
+}
