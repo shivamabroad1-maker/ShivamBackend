@@ -5,6 +5,8 @@ import { AuthModule } from '../auth/auth.module';
 import { AuthenticatedGuard } from '../auth/authenticated.guard';
 import { AdminGuard } from '../contacts/admin.guard';
 import { DatabaseService } from '../database/database.service';
+import { EmailModule } from '../email/email.module';
+import { EmailService } from '../email/email.service';
 import { CreateEnquiryDto, UpdateEnquiryDto } from '../enquiries/enquiry.dto';
 
 const trim = ({ value }: { value: unknown }) => typeof value === 'string' ? value.trim() : value;
@@ -35,7 +37,7 @@ export class CreateLoanEnquiryDto extends CreateEnquiryDto {
 
 @Injectable()
 export class LoanEnquiriesService implements OnModuleInit {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(private readonly db: DatabaseService, private readonly emailService: EmailService) {}
   async onModuleInit() {
     await this.db.query(`CREATE TABLE IF NOT EXISTS loan_enquiries (
       id SERIAL PRIMARY KEY,
@@ -66,8 +68,19 @@ export class LoanEnquiriesService implements OnModuleInit {
     return result.rows;
   }
   async update(id: number, status: string) {
+    const previous = await this.db.query('SELECT status, student_id FROM loan_enquiries WHERE id = $1', [id]);
+    if (!previous.rows.length) throw new NotFoundException('Loan enquiry not found');
     const result = await this.db.query('UPDATE loan_enquiries SET status = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *', [id, status]);
     if (!result.rows.length) throw new NotFoundException('Loan enquiry not found');
+    if (previous.rows[0].status !== status) {
+      const student = previous.rows[0].student_id
+        ? await this.db.query('SELECT name, email FROM students WHERE id = $1 AND email_verified = TRUE', [previous.rows[0].student_id])
+        : await this.db.query('SELECT name, email FROM students WHERE LOWER(email) = LOWER($1) AND email_verified = TRUE LIMIT 1', [result.rows[0].email]);
+      if (student.rows.length) {
+        const safeName = String(student.rows[0].name).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+        await this.emailService.send(student.rows[0].email, 'Your loan enquiry status was updated', `<p>Hello ${safeName},</p><p>The status of your loan enquiry #${id} is now <strong>${status}</strong>.</p><p>Sign in to your student account to view your enquiry details.</p>`);
+      }
+    }
     return result.rows[0];
   }
 }
@@ -89,5 +102,5 @@ export class LoanEnquiriesController {
     return this.service.update(id, dto.status);
   }
 }
-@Module({ imports: [AuthModule], controllers: [LoanEnquiriesController], providers: [LoanEnquiriesService, AdminGuard, AuthenticatedGuard] })
+@Module({ imports: [AuthModule, EmailModule], controllers: [LoanEnquiriesController], providers: [LoanEnquiriesService, AdminGuard, AuthenticatedGuard] })
 export class LoanEnquiriesModule {}

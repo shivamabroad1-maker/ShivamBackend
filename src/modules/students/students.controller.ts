@@ -14,6 +14,7 @@ import { AdminGuard } from '../contacts/admin.guard';
 import { RegisterStudentDto } from './dto/register-student.dto';
 import { StudentLoginDto } from './dto/student-login.dto';
 import { RequestPasswordResetDto, ResetPasswordDto } from './dto/password-reset.dto';
+import { VerifyStudentEmailDto } from './dto/verify-student-email.dto';
 
 @Controller('api/students')
 export class StudentsController {
@@ -27,6 +28,18 @@ export class StudentsController {
   @HttpCode(HttpStatus.CREATED)
   async register(@Body() dto: RegisterStudentDto) {
     return this.studentsService.register(dto);
+  }
+
+  @Post('verify-email')
+  @HttpCode(HttpStatus.OK)
+  async verifyEmail(@Body() dto: VerifyStudentEmailDto) {
+    return this.studentsService.verifyEmail(dto.email, dto.code);
+  }
+
+  @Post('verify-email/resend')
+  @HttpCode(HttpStatus.OK)
+  async resendVerification(@Body() dto: RequestPasswordResetDto) {
+    return this.studentsService.resendVerification(dto.email);
   }
 
   /**

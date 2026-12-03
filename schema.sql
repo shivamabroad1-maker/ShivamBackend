@@ -26,6 +26,11 @@ CREATE TABLE IF NOT EXISTS students (
     preferred_college VARCHAR(255) DEFAULT NULL,
     hint_question VARCHAR(255),
     hint_answer_hash VARCHAR(255),
+    email_verified BOOLEAN NOT NULL DEFAULT TRUE,
+    verification_code_hash VARCHAR(64),
+    verification_code_expires_at TIMESTAMPTZ,
+    verification_code_sent_at TIMESTAMPTZ,
+    verification_code_attempts INTEGER NOT NULL DEFAULT 0,
     status VARCHAR(50) DEFAULT 'Active',
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -33,6 +38,11 @@ CREATE TABLE IF NOT EXISTS students (
 
 ALTER TABLE students ADD COLUMN IF NOT EXISTS hint_question VARCHAR(255);
 ALTER TABLE students ADD COLUMN IF NOT EXISTS hint_answer_hash VARCHAR(255);
+ALTER TABLE students ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE students ADD COLUMN IF NOT EXISTS verification_code_hash VARCHAR(64);
+ALTER TABLE students ADD COLUMN IF NOT EXISTS verification_code_expires_at TIMESTAMPTZ;
+ALTER TABLE students ADD COLUMN IF NOT EXISTS verification_code_sent_at TIMESTAMPTZ;
+ALTER TABLE students ADD COLUMN IF NOT EXISTS verification_code_attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE students ADD COLUMN IF NOT EXISTS reset_code_hash VARCHAR(64);
 ALTER TABLE students ADD COLUMN IF NOT EXISTS reset_code_expires_at TIMESTAMPTZ;
 ALTER TABLE students ADD COLUMN IF NOT EXISTS reset_code_requested_at TIMESTAMPTZ;

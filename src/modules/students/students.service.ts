@@ -4,6 +4,7 @@ import {
   InternalServerErrorException,
   NotFoundException,
   UnauthorizedException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { DatabaseService } from '../database/database.service';
@@ -11,13 +12,27 @@ import { RegisterStudentDto } from './dto/register-student.dto';
 import { StudentLoginDto } from './dto/student-login.dto';
 import * as bcrypt from 'bcryptjs';
 import { randomInt, createHash, timingSafeEqual } from 'crypto';
+import { EmailService } from '../email/email.service';
 
 @Injectable()
-export class StudentsService {
+export class StudentsService implements OnModuleInit {
   constructor(
     private readonly db: DatabaseService,
     private readonly jwtService: JwtService,
+    private readonly emailService: EmailService,
   ) {}
+
+  async onModuleInit() {
+    await this.db.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT TRUE');
+    await this.db.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS verification_code_hash VARCHAR(64)');
+    await this.db.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS verification_code_expires_at TIMESTAMPTZ');
+    await this.db.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS verification_code_sent_at TIMESTAMPTZ');
+    await this.db.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS verification_code_attempts INTEGER NOT NULL DEFAULT 0');
+    await this.db.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS reset_code_hash VARCHAR(64)');
+    await this.db.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS reset_code_expires_at TIMESTAMPTZ');
+    await this.db.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS reset_code_requested_at TIMESTAMPTZ');
+    await this.db.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS reset_code_attempts INTEGER NOT NULL DEFAULT 0');
+  }
 
   /**
    * Registers a new student and saves their details in PostgreSQL
@@ -42,7 +57,10 @@ export class StudentsService {
     );
 
     if (existing.rows.length > 0) {
-      throw new ConflictException('A student account with this email already exists');
+      const existingStudent = await this.db.query('SELECT id, name, email_verified FROM students WHERE LOWER(email) = $1 LIMIT 1', [normalizedEmail]);
+      if (existingStudent.rows[0]?.email_verified) throw new ConflictException('A student account with this email already exists');
+      const sent = await this.sendVerificationCode(existingStudent.rows[0].id, existingStudent.rows[0].name, normalizedEmail);
+      return { status: 'pending_verification', message: sent ? 'A verification code has been sent to your email.' : 'Account created. Use resend verification after email delivery is configured.', email: normalizedEmail, emailSent: sent };
     }
 
     // 2. Hash password
@@ -60,9 +78,10 @@ export class StudentsService {
         course,
         preferred_college,
         status,
+        email_verified,
         created_at,
         updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE, NOW(), NOW())
       RETURNING id, name, email, phone, country, course, preferred_college, status, created_at;
     `;
 
@@ -79,21 +98,13 @@ export class StudentsService {
       ]);
 
       const student = result.rows[0];
+      const emailSent = await this.sendVerificationCode(student.id, student.name, student.email);
 
       return {
-        status: 'success',
-        message: 'Student registered successfully',
-        student: {
-          id: student.id,
-          name: student.name,
-          email: student.email,
-          phone: student.phone,
-          country: student.country,
-          course: student.course,
-          preferredCollege: student.preferred_college,
-          status: student.status,
-          createdAt: student.created_at,
-        },
+        status: 'pending_verification',
+        message: emailSent ? 'A verification code has been sent to your email.' : 'Account created. Use resend verification after email delivery is configured.',
+        email: student.email,
+        emailSent,
       };
     } catch (error) {
       if (error.code === '23505') {
@@ -170,7 +181,7 @@ export class StudentsService {
       }
     }
     const res = await this.db.query(
-      `SELECT id, name, email, phone, password, country, course, preferred_college, status, created_at
+      `SELECT id, name, email, phone, password, country, course, preferred_college, status, created_at, email_verified
        FROM students WHERE ${match} LIMIT 2`,
       [isEmail ? cleanIdentifier.toLowerCase() : phone],
     );
@@ -183,6 +194,7 @@ export class StudentsService {
     }
 
     const student = res.rows[0];
+    if (!student.email_verified) throw new UnauthorizedException('Verify your email address before signing in.');
     const isMatch = await bcrypt.compare(password, student.password);
 
     if (!isMatch) {
@@ -278,5 +290,60 @@ export class StudentsService {
       [hashedPassword, student.id],
     );
     return { message: 'Password reset successfully. You can now sign in with your new password.' };
+  }
+
+  private hashVerificationCode(code: string) {
+    return createHash('sha256').update(`${code}:${process.env.JWT_SECRET || ''}`).digest('hex');
+  }
+
+  private escapeHtml(value: string) {
+    return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+  }
+
+  private async sendVerificationCode(studentId: number, name: string, email: string) {
+    const previous = await this.db.query('SELECT verification_code_sent_at FROM students WHERE id = $1', [studentId]);
+    const sentAt = previous.rows[0]?.verification_code_sent_at;
+    if (sentAt && Date.now() - new Date(sentAt).getTime() < 60_000) return false;
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    await this.db.query(
+      `UPDATE students SET verification_code_hash = $1, verification_code_expires_at = NOW() + INTERVAL '15 minutes', verification_code_sent_at = NOW(), verification_code_attempts = 0 WHERE id = $2 AND email_verified = FALSE`,
+      [this.hashVerificationCode(code), studentId],
+    );
+    const sent = await this.emailService.send(
+      email,
+      'Verify your Shivam Abroad account',
+      `<p>Hello ${this.escapeHtml(name)},</p><p>Your email verification code is <strong>${code}</strong>.</p><p>This code expires in 15 minutes. If you did not create this account, you can ignore this email.</p>`,
+    );
+    if (!sent) await this.db.query('UPDATE students SET verification_code_hash = NULL, verification_code_expires_at = NULL, verification_code_sent_at = NULL WHERE id = $1', [studentId]);
+    return sent;
+  }
+
+  async resendVerification(email: string) {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    const result = await this.db.query('SELECT id, name, email_verified FROM students WHERE LOWER(email) = $1 LIMIT 1', [normalizedEmail]);
+    if (!result.rows.length || result.rows[0].email_verified) return { message: 'If the account needs verification, a code has been sent.' };
+    const sent = await this.sendVerificationCode(result.rows[0].id, result.rows[0].name, normalizedEmail);
+    return { message: sent ? 'If the account needs verification, a code has been sent.' : 'Email could not be sent. Please try again later.' };
+  }
+
+  async verifyEmail(email: string, code: string) {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    const result = await this.db.query(
+      `SELECT id, verification_code_hash, verification_code_attempts FROM students WHERE LOWER(email) = $1 AND email_verified = FALSE AND verification_code_expires_at > NOW() LIMIT 1`,
+      [normalizedEmail],
+    );
+    if (!result.rows.length || result.rows[0].verification_code_attempts >= 5) throw new UnauthorizedException('Invalid or expired code. Request a new code.');
+    const student = result.rows[0];
+    const expected = Buffer.from(String(student.verification_code_hash || ''), 'hex');
+    const provided = Buffer.from(this.hashVerificationCode(code), 'hex');
+    if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) {
+      await this.db.query('UPDATE students SET verification_code_attempts = verification_code_attempts + 1 WHERE id = $1', [student.id]);
+      throw new UnauthorizedException('Invalid or expired code. Request a new code.');
+    }
+    await this.db.query(
+      `UPDATE students SET email_verified = TRUE, verification_code_hash = NULL, verification_code_expires_at = NULL, verification_code_sent_at = NULL, verification_code_attempts = 0, updated_at = NOW() WHERE id = $1`,
+      [student.id],
+    );
+    return { message: 'Email verified. You can now sign in.' };
   }
 }

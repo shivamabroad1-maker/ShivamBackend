@@ -5,10 +5,12 @@ import { DatabaseModule } from '../database/database.module';
 import { StudentsController } from './students.controller';
 import { StudentsService } from './students.service';
 import { AdminGuard } from '../contacts/admin.guard';
+import { EmailModule } from '../email/email.module';
 
 @Module({
   imports: [
     DatabaseModule,
+    EmailModule,
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({

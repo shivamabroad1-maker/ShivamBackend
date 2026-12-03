@@ -1,10 +1,11 @@
 import { Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service';
 import { CreateEnquiryDto } from './enquiry.dto';
+import { EmailService } from '../email/email.service';
 
 @Injectable()
 export class EnquiriesService implements OnModuleInit {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(private readonly db: DatabaseService, private readonly emailService: EmailService) {}
 
   async onModuleInit() {
     await this.db.query(`CREATE TABLE IF NOT EXISTS enquiries (
@@ -40,8 +41,19 @@ export class EnquiriesService implements OnModuleInit {
   }
 
   async update(id: number, status: string) {
+    const previous = await this.db.query('SELECT status, student_id FROM enquiries WHERE id = $1', [id]);
+    if (!previous.rows.length) throw new NotFoundException('Enquiry not found');
     const result = await this.db.query('UPDATE enquiries SET status = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *', [id, status]);
     if (!result.rows.length) throw new NotFoundException('Enquiry not found');
+    if (previous.rows[0].status !== status) {
+      const student = previous.rows[0].student_id
+        ? await this.db.query('SELECT name, email FROM students WHERE id = $1 AND email_verified = TRUE', [previous.rows[0].student_id])
+        : await this.db.query('SELECT name, email FROM students WHERE LOWER(email) = LOWER($1) AND email_verified = TRUE LIMIT 1', [result.rows[0].email]);
+      if (student.rows.length) {
+        const safeName = String(student.rows[0].name).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+        await this.emailService.send(student.rows[0].email, 'Your study enquiry status was updated', `<p>Hello ${safeName},</p><p>The status of your study enquiry #${id} is now <strong>${status}</strong>.</p><p>Sign in to your student account to view your enquiry details.</p>`);
+      }
+    }
     return result.rows[0];
   }
 }
