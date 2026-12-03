@@ -32,7 +32,7 @@ test('loan enquiries validate, save full details and restrict admin access', asy
     const student = await app.get(JwtService).signAsync({ sub: 7, role: 'student' });
     const admin = await app.get(JwtService).signAsync({ sub: 1, role: 'SUPER_ADMIN' });
     const url = '/api/loan-enquiries';
-    const input = { name: ' Student Name ', email: ' STUDENT@example.com ', phone: '+91 98765 43210', preferredCountry: 'Germany', preferredCollege: 'Arden University Berlin', amount: 2500000, course: 'Masters', provider: 'SBI Global Ed-Vantage', message: 'Please discuss collateral options.' };
+    const input = { name: ' Student Name ', email: ' STUDENT@example.com ', phone: '+91 98765 43210', preferredCountry: 'Germany', preferredCollege: 'Arden University Berlin', amount: 2500000, course: 'Masters', provider: 'Avanse Education Loan', message: 'Please discuss collateral options.' };
     assert.equal((await request('POST', url, input)).statusCode, 401);
     for (const invalid of [{ name: ' ' }, { email: 'bad' }, { phone: 'letters' }, { amount: 0 }, { amount: -1 }, { amount: 1.5 }, { amount: '2500000' }, { preferredCountry: 'unknown' }, { student_id: 999 }, { message: 'x'.repeat(5001) }]) {
       assert.equal((await request('POST', url, { ...input, ...invalid }, student)).statusCode, 400);

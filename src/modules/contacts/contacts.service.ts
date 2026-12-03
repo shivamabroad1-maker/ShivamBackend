@@ -18,6 +18,18 @@ export class ContactsService implements OnModuleInit {
       created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
       replied_at TIMESTAMPTZ
     )`);
+    await this.db.query(`CREATE TABLE IF NOT EXISTS newsletter_subscriptions (
+      email VARCHAR(255) PRIMARY KEY,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`);
+  }
+
+  async subscribe(email: string) {
+    await this.db.query(
+      'INSERT INTO newsletter_subscriptions (email) VALUES ($1) ON CONFLICT (email) DO NOTHING',
+      [email.trim().toLowerCase()],
+    );
+    return { message: 'Subscription saved' };
   }
 
   async create(dto: CreateContactDto) {

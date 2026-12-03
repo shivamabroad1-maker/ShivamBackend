@@ -152,20 +152,31 @@ export class StudentsService {
   async login(dto: StudentLoginDto) {
     const { identifier, password } = dto;
     const cleanIdentifier = identifier.trim();
-    const normalizedEmail = cleanIdentifier.toLowerCase();
-    // Strip common formatting from phone numbers for robust matching
-    const cleanPhone = cleanIdentifier.replace(/[\s\-()]/g, '');
+    const isEmail = cleanIdentifier.includes('@');
+    const phone = cleanIdentifier.replace(/[\s+()-]/g, '');
+    if (!isEmail && !/^\d{10,15}$/.test(phone)) {
+      throw new UnauthorizedException('Invalid email/mobile number or password');
+    }
 
+    const phoneColumn = "regexp_replace(phone, '[^0-9]', '', 'g')";
+    let match = 'LOWER(email) = $1';
+    if (!isEmail) {
+      match = `${phoneColumn} = $1`;
+      if (phone.length === 10) {
+        match = `RIGHT(${phoneColumn}, 10) = $1`;
+      } else if (phone.length === 12 && phone.startsWith('91')) {
+        match += ` OR ${phoneColumn} = RIGHT($1, 10)`;
+      }
+    }
     const res = await this.db.query(
-      `SELECT id, name, email, phone, password, country, course, preferred_college, status, created_at 
-       FROM students 
-       WHERE LOWER(email) = $1 
-          OR phone = $2 
-          OR REPLACE(REPLACE(REPLACE(phone, ' ', ''), '-', ''), '+', '') LIKE '%' || $3
-       LIMIT 1`,
-      [normalizedEmail, cleanIdentifier, cleanPhone.slice(-10)],
+      `SELECT id, name, email, phone, password, country, course, preferred_college, status, created_at
+       FROM students WHERE ${match} LIMIT 2`,
+      [isEmail ? cleanIdentifier.toLowerCase() : phone],
     );
 
+    if (res.rows.length > 1) {
+      throw new UnauthorizedException('Please sign in with your email address.');
+    }
     if (res.rows.length === 0) {
       throw new UnauthorizedException('Invalid email/mobile number or password');
     }

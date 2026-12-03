@@ -1,6 +1,7 @@
 import { Body, Controller, ForbiddenException, Get, Param, ParseIntPipe, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { AdminGuard } from '../contacts/admin.guard';
 import { AuthenticatedGuard } from '../auth/authenticated.guard';
+import { OptionalAuthenticatedGuard } from '../auth/optional-authenticated.guard';
 import { CreateEnquiryDto, UpdateEnquiryDto } from './enquiry.dto';
 import { EnquiriesService } from './enquiries.service';
 
@@ -9,9 +10,10 @@ export class EnquiriesController {
   constructor(private readonly enquiries: EnquiriesService) {}
 
   @Post()
-  @UseGuards(AuthenticatedGuard)
+  @UseGuards(OptionalAuthenticatedGuard)
   create(@Body() dto: CreateEnquiryDto, @Req() request: any) {
-    return this.enquiries.create(dto, request.user.role === 'student' ? request.user.sub : null);
+    const role = String(request.user?.role || '').trim().toLowerCase();
+    return this.enquiries.create(dto, role === 'student' ? request.user.sub : null);
   }
 
   @Get('mine')

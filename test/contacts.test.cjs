@@ -10,9 +10,15 @@ const { DatabaseService } = require('../dist/modules/database/database.service')
 test('contact API validates input, protects admin data and persists status through its database service', async () => {
   const app = await NestFactory.create(AppModule, new FastifyAdapter(), { logger: false });
   const records = [];
+  const subscriptions = new Set();
   const db = app.get(DatabaseService);
   db.query = async (sql, params) => {
     if ((sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE'))) return { rows: [] };
+    if (sql.startsWith('INSERT INTO newsletter_subscriptions')) {
+      assert.match(sql, /ON CONFLICT \(email\) DO NOTHING/);
+      subscriptions.add(params[0]);
+      return { rows: [] };
+    }
     if (sql.startsWith('INSERT INTO contacts')) {
       const [name, email, phone, subject, message] = params;
       const record = { id: records.length + 1, name, email, phone, subject, message, replied: false, created_at: new Date().toISOString(), replied_at: null };
@@ -35,6 +41,10 @@ test('contact API validates input, protects admin data and persists status throu
     const server = app.getHttpAdapter().getInstance();
     await server.ready();
     const request = (method, url, payload, token) => server.inject({ method, url, payload, headers: token ? { authorization: `Bearer ${token}` } : {} });
+    assert.equal((await request('POST', '/api/newsletter', { email: 'invalid' })).statusCode, 400);
+    assert.equal((await request('POST', '/api/newsletter', { email: ' Reader@example.com ' })).statusCode, 201);
+    assert.equal((await request('POST', '/api/newsletter', { email: 'reader@example.com' })).statusCode, 201);
+    assert.deepEqual([...subscriptions], ['reader@example.com']);
     const admin = await app.get(JwtService).signAsync({ sub: 1, role: 'admin' });
     const student = await app.get(JwtService).signAsync({ sub: 2, role: 'student' });
     const superAdmin = await app.get(JwtService).signAsync({ sub: 3, role: 'SUPER_ADMIN' });

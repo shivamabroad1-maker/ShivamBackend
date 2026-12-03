@@ -36,7 +36,8 @@ test('enquiries validate submissions and protect admin listing and status change
     assert.equal((await request('GET', '/api/students')).statusCode, 401);
     assert.equal((await request('GET', '/api/students', undefined, student)).statusCode, 403);
     assert.equal((await request('GET', '/api/students/1', undefined, student)).statusCode, 403);
-    assert.equal((await request('POST', '/api/enquiries', {})).statusCode, 401);
+    assert.equal((await request('POST', '/api/enquiries', {})).statusCode, 400);
+    assert.equal((await request('POST', '/api/enquiries', { name: 'Visitor', email: 'visitor@example.com', phone: '+91 98765 43210', preferredCountry: 'UK' }, 'bad-token')).statusCode, 401);
     const input = { name: ' Visitor ', email: ' VISITOR@example.com ', phone: '+91 98765 43210', preferredCountry: 'UK', preferredCollege: 'Oxford' };
     assert.equal((await request('GET', '/api/enquiries')).statusCode, 401);
     assert.equal((await request('GET', '/api/enquiries', undefined, student)).statusCode, 403);
@@ -60,5 +61,8 @@ test('enquiries validate submissions and protect admin listing and status change
     assert.equal((await request('GET', '/api/enquiries', undefined, admin)).json()[0].status, 'In Progress');
     const { preferredCollege, ...withoutCollege } = input;
     assert.equal((await request('POST', '/api/enquiries', withoutCollege, student)).statusCode, 201);
+    assert.equal((await request('POST', '/api/enquiries', input)).statusCode, 201);
+    const anonymousEnquiry = records.find((record) => record.student_id === null);
+    assert.ok(anonymousEnquiry);
   } finally { await app.close(); }
 });
