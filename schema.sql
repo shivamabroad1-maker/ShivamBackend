@@ -24,10 +24,19 @@ CREATE TABLE IF NOT EXISTS students (
     country VARCHAR(100) DEFAULT 'UK',
     course VARCHAR(255) DEFAULT NULL,
     preferred_college VARCHAR(255) DEFAULT NULL,
+    hint_question VARCHAR(255),
+    hint_answer_hash VARCHAR(255),
     status VARCHAR(50) DEFAULT 'Active',
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+ALTER TABLE students ADD COLUMN IF NOT EXISTS hint_question VARCHAR(255);
+ALTER TABLE students ADD COLUMN IF NOT EXISTS hint_answer_hash VARCHAR(255);
+ALTER TABLE students ADD COLUMN IF NOT EXISTS reset_code_hash VARCHAR(64);
+ALTER TABLE students ADD COLUMN IF NOT EXISTS reset_code_expires_at TIMESTAMPTZ;
+ALTER TABLE students ADD COLUMN IF NOT EXISTS reset_code_requested_at TIMESTAMPTZ;
+ALTER TABLE students ADD COLUMN IF NOT EXISTS reset_code_attempts INTEGER NOT NULL DEFAULT 0;
 
 -- Create index on student email for rapid lookups
 CREATE INDEX IF NOT EXISTS idx_students_email ON students (LOWER(email));

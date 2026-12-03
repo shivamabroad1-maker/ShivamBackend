@@ -10,6 +10,7 @@ import { DatabaseService } from '../database/database.service';
 import { RegisterStudentDto } from './dto/register-student.dto';
 import { StudentLoginDto } from './dto/student-login.dto';
 import * as bcrypt from 'bcryptjs';
+import { randomInt, createHash, timingSafeEqual } from 'crypto';
 
 @Injectable()
 export class StudentsService {
@@ -215,5 +216,67 @@ export class StudentsService {
         createdAt: student.created_at,
       },
     };
+  }
+
+  async requestPasswordReset(email: string) {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    const genericResponse = { message: 'If an account exists for that email, a verification code has been sent.' };
+    const apiKey = process.env.RESEND_API_KEY;
+    const from = process.env.EMAIL_FROM;
+    if (!apiKey || !from) throw new InternalServerErrorException('Password recovery email is not configured');
+    const result = await this.db.query(
+      'SELECT id, name, reset_code_requested_at FROM students WHERE LOWER(email) = $1 LIMIT 1',
+      [normalizedEmail],
+    );
+    if (!result.rows.length) return genericResponse;
+
+    const student = result.rows[0];
+    if (student.reset_code_requested_at && Date.now() - new Date(student.reset_code_requested_at).getTime() < 60_000) return genericResponse;
+
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const codeHash = createHash('sha256').update(`${code}:${process.env.JWT_SECRET || ''}`).digest('hex');
+    await this.db.query(
+      `UPDATE students SET reset_code_hash = $1, reset_code_expires_at = NOW() + INTERVAL '15 minutes', reset_code_requested_at = NOW(), reset_code_attempts = 0 WHERE id = $2`,
+      [codeHash, student.id],
+    );
+
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from,
+        to: [normalizedEmail],
+        subject: 'Your Shivam Abroad password reset code',
+        html: `<p>Hello ${String(student.name).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])},</p><p>Your password reset code is <strong>${code}</strong>.</p><p>This code expires in 15 minutes. If you did not request this, you can ignore this email.</p>`,
+      }),
+    });
+    if (!response.ok) {
+      await this.db.query('UPDATE students SET reset_code_hash = NULL, reset_code_expires_at = NULL, reset_code_requested_at = NULL WHERE id = $1', [student.id]);
+      throw new InternalServerErrorException('Could not send the recovery email. Please try again later.');
+    }
+    return genericResponse;
+  }
+
+  async resetPassword(email: string, code: string, newPassword: string) {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    const result = await this.db.query(
+      `SELECT id, reset_code_hash, reset_code_attempts FROM students WHERE LOWER(email) = $1 AND reset_code_expires_at > NOW() LIMIT 1`,
+      [normalizedEmail],
+    );
+    if (!result.rows.length || result.rows[0].reset_code_attempts >= 5) throw new UnauthorizedException('Invalid or expired code. Request a new code.');
+    const student = result.rows[0];
+    const codeHash = createHash('sha256').update(`${code}:${process.env.JWT_SECRET || ''}`).digest('hex');
+    const expectedHash = Buffer.from(String(student.reset_code_hash || ''), 'hex');
+    const providedHash = Buffer.from(codeHash, 'hex');
+    if (expectedHash.length !== providedHash.length || !timingSafeEqual(expectedHash, providedHash)) {
+      await this.db.query('UPDATE students SET reset_code_attempts = reset_code_attempts + 1 WHERE id = $1', [student.id]);
+      throw new UnauthorizedException('Invalid or expired code. Request a new code.');
+    }
+    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    await this.db.query(
+      `UPDATE students SET password = $1, reset_code_hash = NULL, reset_code_expires_at = NULL, reset_code_requested_at = NULL, reset_code_attempts = 0, updated_at = NOW() WHERE id = $2`,
+      [hashedPassword, student.id],
+    );
+    return { message: 'Password reset successfully. You can now sign in with your new password.' };
   }
 }

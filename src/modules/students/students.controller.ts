@@ -13,6 +13,7 @@ import { StudentsService } from './students.service';
 import { AdminGuard } from '../contacts/admin.guard';
 import { RegisterStudentDto } from './dto/register-student.dto';
 import { StudentLoginDto } from './dto/student-login.dto';
+import { RequestPasswordResetDto, ResetPasswordDto } from './dto/password-reset.dto';
 
 @Controller('api/students')
 export class StudentsController {
@@ -36,6 +37,18 @@ export class StudentsController {
   @HttpCode(HttpStatus.OK)
   async login(@Body() dto: StudentLoginDto) {
     return this.studentsService.login(dto);
+  }
+
+  @Post('password-reset/request')
+  @HttpCode(HttpStatus.OK)
+  async requestPasswordReset(@Body() dto: RequestPasswordResetDto) {
+    return this.studentsService.requestPasswordReset(dto.email);
+  }
+
+  @Post('password-reset/confirm')
+  @HttpCode(HttpStatus.OK)
+  async resetPassword(@Body() dto: ResetPasswordDto) {
+    return this.studentsService.resetPassword(dto.email, dto.code, dto.newPassword);
   }
 
   /**
